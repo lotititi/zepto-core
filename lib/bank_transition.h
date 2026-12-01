@@ -18,4 +18,5 @@ static bool bank_transition_fading(void) {
     return atomic_load_explicit(&bank_transition_state,memory_order_acquire)==BANK_FADING_OUT;
 }
 static void bank_transition_service(void);
+static void bank_transition_audio_prepare(void);
 #endif

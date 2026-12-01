@@ -28,6 +28,14 @@ editing are unchanged. The standard Zeptocore build uses `DJ_FILTER=0`, so A+2
 is low-pass only; custom `DJ_FILTER=1` builds retain the existing DJ filter sweep
 on that same new combination.
 
+In Jump mode, a two-pad retrigger combo starts on the next 1/16-note boundary,
+using the current BPM transport. Its existing repeat-rate and retrigger behavior
+continue from that aligned start. The random duration is retained as the anchor;
+the retrigger ends at the nearest 1/16-note boundary (every second boundary is
+also an 1/8 note), without ending before its final retrigger pulse. Holding the
+first pad in the combo keeps the retrigger repeating beyond that duration;
+releasing it ends the retrigger on the next 1/16-note boundary.
+
 ## MIDI and feedback
 
 The outgoing MIDI CC moves with the function. CC numbers, incoming CC behavior,

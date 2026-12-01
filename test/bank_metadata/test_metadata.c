@@ -65,10 +65,14 @@ static void setup(unsigned bank_count) {
 }
 static void parser_tests(void) {
     setup(16);assert(metadata_catalogue_scan());assert(live==16);
-    assert(metadata_reserve());assert(live==17);
+    assert(metadata_reserve());assert(live==18);
     unsigned count=allocations;
     for(unsigned turn=0;turn<64;++turn) {
-        unsigned b=turn%16;assert(load(b)==1);assert(!metadata_ready(b));metadata_publish();
+        unsigned b=turn%16,previous=metadata_status.resident_bank;
+        assert(load(b)==1);
+        assert(metadata_status.resident_bank==previous);
+        if(previous<16)assert(metadata_ready(previous));
+        metadata_publish();
         for(unsigned other=0;other<16;++other) {
             SampleInfo *s=banks[other]->sample[0].snd[0];
             assert(metadata_ready(other)==(other==b));
@@ -79,7 +83,7 @@ static void parser_tests(void) {
         assert(s->slice_start[127]==127*4096&&s->slice_stop[127]==128*4096);
         s->bpm=99;s->play_mode=2;s->tempo_match=0;
     }
-    assert(allocations==count&&live==17&&!open_files);
+    assert(allocations==count&&live==18&&!open_files);
     assert(load(0)==1);metadata_publish();assert(banks[0]->sample[0].snd[0]->bpm==99);
     printf("16 banks / 256 samples: arena %u bytes; repeated switches allocate nothing\n",metadata_status.arena_capacity);
     setup(1);files[0][1].exists=false;files[0][4].data[10]=0;
@@ -105,7 +109,7 @@ static void parser_tests(void) {
     read_fail_bank=0;assert(load(0)<0);metadata_load_cancel();read_fail_bank=-1;
     assert(metadata_load_begin(0,0));assert(metadata_load_step(2000001)<0);metadata_load_cancel();
     // All catalogue and arena allocation failures leave initialized objects.
-    for(unsigned i=1;i<=17;++i) {
+    for(unsigned i=1;i<=18;++i) {
         setup(16);fail_alloc=allocations+i;
         bool scanned_ok=metadata_catalogue_scan();
         if(i<17)assert(!scanned_ok);else {assert(scanned_ok);assert(!metadata_reserve());}
@@ -115,21 +119,36 @@ static void parser_tests(void) {
 
 // Run the actual foreground transition service with fake audio ownership.
 static uint32_t now;
+static int64_t bpm_timer_counter;
 static uint32_t time_us_32(void) {return now;}
 static uint32_t getFreeHeap(void) {return 64000;}
 static bool fil_is_open,fil_current_change,fil_current_change_force,do_open_file_ready;
-static bool audio_was_muted,first_loop_ever,phase_change,mute_because_of_playback_type;
+static bool audio_was_muted,phase_change,mute_because_of_playback_type;
 static bool button_mute,playback_stopped,phase_forward;
 static uint8_t sel_bank_cur,sel_bank_next,sel_sample_cur,sel_sample_next,audio_variant;
 static int32_t phases[2],phase_new,beat_current;
 static _Atomic unsigned audio_media_recovery;
-static unsigned ownership,resets;
+static unsigned ownership,resets,media_acquisitions;
 static int playback_fail_bank=-1;
-static bool audio_media_acquire(void) {assert(!ownership);++ownership;return true;}
+static bool audio_media_acquire(void) {assert(!ownership);++ownership;++media_acquisitions;return true;}
 static void audio_media_release(void) {assert(ownership==1);--ownership;}
 static void realtime_stretch_reset_from_playback_phase(void) {++resets;}
 static void format_sample_filename(char *p,unsigned b,unsigned s,unsigned v) {
     snprintf(p,32,"bank%u/%u.%u.wav",b+1,metadata_filename_index(b,s),v);
+}
+static bool audio_file_prepared;
+static FRESULT audio_file_prepare_bank(const char *name) {
+    ++operations;unsigned bank;assert(sscanf(name,"bank%u/",&bank)==1);
+    if((int)(bank-1)==playback_fail_bank)return FR_DISK_ERR;
+    audio_file_prepared=true;return FR_OK;
+}
+static void audio_file_cancel_bank_prepare(void) {
+    if(audio_file_prepared)++operations;
+    audio_file_prepared=false;
+}
+static FRESULT audio_file_adopt_bank_prepare(const char *name) {
+    (void)name;assert(audio_file_prepared);
+    ++operations;audio_file_prepared=false;fil_is_open=true;return FR_OK;
 }
 static FRESULT audio_file_close(void) {assert(ownership);if(fil_is_open)++operations;fil_is_open=false;return FR_OK;}
 static FRESULT audio_file_open(const char *name) {
@@ -137,10 +156,14 @@ static FRESULT audio_file_open(const char *name) {
     if((int)(bank-1)==playback_fail_bank)return FR_DISK_ERR;
     fil_is_open=true;return FR_OK;
 }
+#define PAD_GRID_8TH_TICKS 96
 #include "bank_transition.h"
 #include "bank_transition_impl.h"
 static void step(void) {
+    if(!playback_stopped)++bpm_timer_counter;
     now+=1000;unsigned before=operations;bank_transition_service();assert(operations-before<=1);
+    before=operations;bank_transition_audio_prepare();
+    assert(operations-before<=1&&!ownership);
     if(bank_transition_fading()) {
         atomic_store(&bank_fade_silent,playback_stopped||mute_because_of_playback_type||button_mute);
         atomic_store(&bank_fade_done,true);
@@ -153,37 +176,40 @@ static void transition_tests(void) {
     sel_bank_cur=sel_bank_next=0;sel_sample_cur=sel_sample_next=0;fil_is_open=true;
     phases[0]=4096;phases[1]=2048;phase_new=400;beat_current=1;
     unsigned allocation_count=allocations;
-    request(2,3);drain();assert(sel_bank_cur==2&&sel_sample_cur==3&&phases[0]==4096&&fil_is_open);
-    assert(audio_was_muted&&first_loop_ever&&resets==1);
-    assert(!do_open_file_ready&&!fil_current_change_force);
+    request(2,3);
+    step();assert(atomic_load(&bank_transition_state)==BANK_LOADING);
+    unsigned acquisitions_before_load=media_acquisitions;
+    while(atomic_load(&bank_transition_state)!=BANK_COMMITTING)step();
+    assert(media_acquisitions==acquisitions_before_load);
+    assert(metadata_ready(0)&&sel_bank_cur==0&&fil_is_open);
+    while(atomic_load(&bank_transition_state)==BANK_COMMITTING&&
+          bpm_timer_counter%96!=0) {
+        step();
+        if(sel_bank_cur==0)assert(metadata_ready(0));
+        else assert(bpm_timer_counter%96==0);
+    }
+    drain();assert(sel_bank_cur==2&&sel_sample_cur==3&&phases[0]==4096&&fil_is_open);
+    assert(!metadata_ready(0)&&metadata_ready(2));
+    assert(!audio_was_muted&&resets==0&&phases[0]==4096&&beat_current==1);
+    assert(!do_open_file_ready&&!fil_current_change_force&&bpm_timer_counter%96==0);
     button_mute=true;playback_stopped=true;phase_forward=false;mute_because_of_playback_type=true;
-    request(3,4);drain();assert(sel_bank_cur==3&&!phases[0]&&!mute_because_of_playback_type);
+    request(3,4);drain();assert(sel_bank_cur==3&&phases[0]==4096&&mute_because_of_playback_type);
     assert(button_mute&&playback_stopped&&!phase_forward);
     button_mute=playback_stopped=false;
-    request(1,1);while(!ownership)step();step();step();request(6,15);drain();assert(sel_bank_cur==6&&sel_sample_cur==15);
-    // Failed new metadata, successful rollback preserves exact phase/state.
+    request(1,1);step();step();request(6,15);drain();
+    assert(sel_bank_cur==6&&sel_sample_cur==15);
+    // Failed target metadata leaves the live bank and audio file untouched.
     phases[0]=12345;phases[1]=234;phase_new=789;phase_change=true;beat_current=7;
-    unsigned rollbacks=metadata_status.rollbacks;read_fail_bank=2;
+    read_fail_bank=2;
     request(2,0);drain();assert(sel_bank_cur==6&&metadata_ready(6)&&fil_is_open);
     assert(phases[0]==12345&&phases[1]==234&&phase_new==789&&phase_change&&beat_current==7);
-    assert(metadata_status.rollbacks==rollbacks+1);
-    // A failed rollback remains silent, does not retry, accepts another choice.
-    open_fail_bank=6;request(2,0);drain();assert(!fil_is_open&&!metadata_ready(6));
-    unsigned before=operations;for(unsigned i=0;i<100;++i)step();assert(operations==before);
-    read_fail_bank=open_fail_bank=-1;request(4,0);drain();assert(fil_is_open&&metadata_ready(4));
-    playback_fail_bank=5;request(5,0);drain();assert(sel_bank_cur==4&&fil_is_open&&metadata_ready(4));
-    playback_fail_bank=-1;
-    // A new selection arriving during rollback is replayed after restoration.
-    read_fail_bank=2;request(2,0);
-    while(atomic_load(&bank_transition_state)!=BANK_ROLLBACK)step();
-    request(1,9);drain();assert(sel_bank_cur==1&&sel_sample_cur==9&&metadata_ready(1));
     read_fail_bank=-1;
-    // Bank changes retain primary-source coordinates without companion scaling.
+    playback_fail_bank=5;request(5,0);drain();
+    assert(sel_bank_cur==6&&fil_is_open&&metadata_ready(6));
+    playback_fail_bank=-1;
+    request(4,0);while(atomic_load(&bank_transition_state)!=BANK_LOADING)step();
+    now+=2000001;drain();assert(sel_bank_cur==6&&metadata_ready(6)&&fil_is_open);
     phases[0]=16000;request(3,2);drain();assert(phases[0]==16000);
-    // Deadline expiration has one independent rollback deadline.
-    request(4,0);while(atomic_load(&bank_transition_state)!=BANK_LOADING||bank_job.stage<2)step();
-    now+=2000001;step();assert(atomic_load(&bank_transition_state)==BANK_ROLLBACK);
-    drain();assert(sel_bank_cur==3&&metadata_ready(3));
     assert(allocations==allocation_count);
     metadata_catalogue_destroy();assert(!live&&!open_files);
 }

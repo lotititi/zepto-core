@@ -260,14 +260,17 @@ static void __not_in_flash_func(zeptocore_render_audio)() {
 #endif
 
     // apply reverb
-    if (sf->fx_active[FX_EXPAND]) {
-      if (freeverb != NULL) {
-        FV_Reverb_process(freeverb, samples, buffer->max_sample_count);
+#if !defined(ZEPTOCORE_REMOVE_FX_EXPAND)
+      if (sf->fx_active[FX_EXPAND]) {
+        if (freeverb != NULL) {
+          FV_Reverb_process(freeverb, samples, buffer->max_sample_count);
+        }
+      } else
+#endif
+      {
+        // apply delay
+        Delay_process(delay, samples, buffer->max_sample_count, 0);
       }
-    } else {
-      // apply delay
-      Delay_process(delay, samples, buffer->max_sample_count, 0);
-    }
 
     for (uint16_t i = 0; i < buffer->max_sample_count; i++) {
       samples16[i * 2 + 0] = (int16_t)(samples[i * 2 + 0] >> 16);
@@ -384,6 +387,7 @@ static void __not_in_flash_func(zeptocore_render_audio)() {
   // check if scratch is active
   float scratch_pitch = 1.0;
   bool change_phase_forward = false;
+#if !defined(ZEPTOCORE_REMOVE_FX_SCRATCH)
   if (sf->fx_active[FX_SCRATCH] && sf->fx_param[FX_SCRATCH][0] > 20) {
     scratch_lfo_val += scratch_lfo_inc;
     scratch_pitch = q16_16_fp_to_float(q16_16_cos(scratch_lfo_val));
@@ -396,6 +400,7 @@ static void __not_in_flash_func(zeptocore_render_audio)() {
       scratch_pitch = 0.05;
     }
   }
+#endif
 
   // check if tempo matching is activated, if not then don't change
   // based on bpm
@@ -860,10 +865,10 @@ AUDIO_SOURCE_RENDERED:
 
   // apply reverb
   AP_END(AP_PAN,ap_pan);
+#if !defined(ZEPTOCORE_REMOVE_FX_EXPAND)
   if (sf->fx_active[FX_EXPAND] || reverb_fade > 0 || reverb_activated) {
     if (freeverb != NULL) {
       if (first_loop_ever) {
-        // time this process
         t0 = time_us_32();
       }
       if (reverb_activated && !sf->fx_active[FX_EXPAND]) {
@@ -884,20 +889,20 @@ AUDIO_SOURCE_RENDERED:
           reverb_fade = 0;
         }
         if (sf->fx_active[FX_EXPAND]) {
-          // fade in
           FV_Reverb_set_wet(freeverb, Q16_16_0_85 - reverb_fade);
         } else {
-          // fade out
           FV_Reverb_set_wet(freeverb, reverb_fade);
         }
       }
-      AP_MEASURE(AP_REVERB,FV_Reverb_process(freeverb, samples, buffer->max_sample_count));
-
+      AP_MEASURE(AP_REVERB,
+                 FV_Reverb_process(freeverb, samples, buffer->max_sample_count));
       if (first_loop_ever) {
         first_loop_ever = false;
       }
     }
-  } else {
+  } else
+#endif
+  {
 #ifdef INCLUDE_ECTOCORE
     if (sf->fx_active[FX_DELAY]) {
       AP_START(ap_delay_setup);
@@ -1301,6 +1306,7 @@ static unsigned audio_queued_blocks(void) {
 void __not_in_flash_func(i2s_callback_func)() {
   ZD_CALL(zd_audio_begin());
   bool owns_media=audio_media_begin();
+  uint32_t bank_prepare_start=time_us_32();
   AP_CALL(audio_profile_begin(owns_media&&zeptocore_diag.header[21]>=3,
       audio_profile_source(owns_media),audio_profile_effects(),
       sf?sf->pitch_val_index:0,realtime_stretch_applied_q8));
@@ -1327,6 +1333,9 @@ void __not_in_flash_func(i2s_callback_func)() {
       audio_submit_buffer(buffer, false);
     } else ZD_CALL(zd_audio_counter(ZD_NO_BUFFER));
   }
+  if(owns_media &&
+     (uint32_t)(time_us_32()-bank_prepare_start)<US_PER_BLOCK/2)
+    bank_transition_audio_prepare();
   AP_CALL(audio_profile_end(audio_profile_source(owns_media),audio_profile_effects()));
   ZV_CALL({
     uint32_t trigger = zv_trigger_read();
@@ -1378,7 +1387,10 @@ void __not_in_flash_func(i2s_callback_func)() {
   // Optional map work may use a stopped, already muted output with no effect
   // tails. A mute flag alone cannot establish this, or filesystem ownership.
   quiescent=owns_media&&playback_stopped&&audio_callback_in_mute&&
-      !sf->fx_active[FX_EXPAND]&&delay&&!delay->on;
+      delay&&!delay->on;
+#if !defined(ZEPTOCORE_REMOVE_FX_EXPAND)
+  quiescent=quiescent&&!sf->fx_active[FX_EXPAND];
+#endif
 #ifdef INCLUDE_SINEBASS
   if(quiescent&&wavebass) {
     quiescent=wavebass->change_count>=2000;

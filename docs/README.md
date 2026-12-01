@@ -53,6 +53,13 @@ make zeptocore
 
 It produces `zeptocore.uf2` and `build/_core.elf`, using the 441-frame device
 configuration. `make zeptocore_256` selects the supported 256-frame configuration.
+Zeptocore builds omit the embedded cue-sound pack, saving about 802 KB of flash;
+the A+D cue previews and automatic kick layering are unavailable. Ectocore
+builds are unaffected. Zeptocore also omits the Expand, Scratch, sweep Filter,
+and Repitch effects. Physical effect pads compact without changing internal
+effect IDs or preset/MIDI layouts: Pan moves from pad 11 to 10, Reverse from
+pad 13 to 11, and Tape Stop from pad 14 to 12. Pad 12's former Repitch effect
+is removed; pads 13–16 are unassigned.
 Other device targets are listed in the [Makefile](../Makefile). These targets
 share `build/` and `lib/cmake/target_compile_definitions.cmake`; use separate CMake build
 directories and `CORE_COMPILE_DEFINITIONS` for simultaneous configurations, as

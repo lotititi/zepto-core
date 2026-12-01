@@ -58,6 +58,8 @@ include(${CMAKE_CURRENT_LIST_DIR}/lib/cmake/patch_tinyusb.cmake)
 # Tell CMake where to find the executable source file
 add_executable(${PROJECT_NAME} 
     main.c
+    ${CMAKE_CURRENT_LIST_DIR}/lib/pad_grid.c
+    ${CMAKE_CURRENT_LIST_DIR}/lib/retrigger_grid.c
     ${CMAKE_CURRENT_LIST_DIR}/lib/bank_metadata.c
     ${CMAKE_CURRENT_LIST_DIR}/lib/seek_diagnostics.c
     ${CMAKE_CURRENT_LIST_DIR}/lib/audio_profile.c
@@ -85,9 +87,6 @@ pico_generate_pio_header(_core ${CMAKE_CURRENT_LIST_DIR}/lib/WS2812.pio)
 pico_generate_pio_header(_core ${CMAKE_CURRENT_LIST_DIR}/lib/buttonmatrix3.pio)
 pico_generate_pio_header(_core ${CMAKE_CURRENT_LIST_DIR}/lib/onewiremidi.pio)
 pico_generate_pio_header(_core ${CMAKE_CURRENT_LIST_DIR}/lib/uart_rx.pio)
-
-# Create map/bin/hex/uf2 files
-pico_add_extra_outputs(${PROJECT_NAME})
 
 # Link to pico_stdlib (gpio, time, etc. functions)
 target_link_libraries(${PROJECT_NAME} 

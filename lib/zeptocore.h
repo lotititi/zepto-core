@@ -4,6 +4,7 @@
 #include "break_knob.h"
 #include "midicallback.h"
 #include "onewiremidi.h"
+#include "effect_pad_map.h"
 #ifdef INCLUDE_MIDI
 #include "midi_comm_callback.h"
 #endif
@@ -106,6 +107,8 @@ void make_random_sequence(uint8_t adcValue)
 
 void __not_in_flash_func(input_handling)()
 {
+  PadGrid_init();
+  RetriggerGrid_init();
   LEDS_clear(leds);
   LEDS_render(leds);
 
@@ -487,40 +490,35 @@ void __not_in_flash_func(input_handling)()
       adc_debounce[0]--;
       if (mode_buttons16 == MODE_MASH && single_key > -1)
       {
-        sf->fx_param[single_key - 4][0] = adc * 255 / 4096;
-        clear_debouncers();
-        DebounceUint8_set(debouncer_uint8[DEBOUNCE_UINT8_LED_BAR],
-                          sf->fx_param[single_key - 4][0], 100);
-        if (key_on_buttons[FX_BEATREPEAT + 4] && do_update_beat_repeat == 0)
-        {
-          debounce_beat_repeat = 30;
-        }
-        else if (key_on_buttons[FX_DELAY + 4])
-        {
-          Delay_setFeedbackf(delay, (float)adc / 8192.0f + 0.49f);
-        }
-        else if (key_on_buttons[FX_TIGHTEN + 4])
-        {
-          Gate_set_amount(audio_gate, sf->fx_param[FX_TIGHTEN][0]);
-          // deactivated
-          // } else if (key_on_buttons[FX_TREMELO + 4]) {
-          //   lfo_tremelo_step =
-          //       Q16_16_2PI / (12 + (255 - sf->fx_param[single_key - 4][0]) *
-          //       2);
-        }
-        else if (key_on_buttons[FX_PAN + 4])
-        {
-          lfo_pan_step =
-              Q16_16_2PI / (12 + (255 - sf->fx_param[single_key - 4][0]) * 2);
-        }
-        else if (key_on_buttons[FX_SCRATCH + 4])
-        {
-          scratch_lfo_hz = sf->fx_param[FX_SCRATCH][0] / 255.0 * 4.0 + 0.1;
-          scratch_lfo_inc = round(SCRATCH_LFO_1_HZ * scratch_lfo_hz);
-        }
-        else if (key_on_buttons[FX_EXPAND + 4])
-        {
-          update_reverb();
+        int8_t mapped_effect = effect_for_pad((uint8_t)(single_key - 4));
+        if (mapped_effect >= 0) {
+          uint8_t effect = (uint8_t)mapped_effect;
+          sf->fx_param[effect][0] = adc * 255 / 4096;
+          clear_debouncers();
+          DebounceUint8_set(debouncer_uint8[DEBOUNCE_UINT8_LED_BAR],
+                            sf->fx_param[effect][0], 100);
+          if (key_on_buttons[pad_for_effect(FX_BEATREPEAT) + 4] &&
+              do_update_beat_repeat == 0) {
+            debounce_beat_repeat = 30;
+          } else if (key_on_buttons[pad_for_effect(FX_DELAY) + 4]) {
+            Delay_setFeedbackf(delay, (float)adc / 8192.0f + 0.49f);
+          } else if (key_on_buttons[pad_for_effect(FX_TIGHTEN) + 4]) {
+            Gate_set_amount(audio_gate, sf->fx_param[FX_TIGHTEN][0]);
+          } else if (key_on_buttons[pad_for_effect(FX_PAN) + 4]) {
+            lfo_pan_step =
+                Q16_16_2PI / (12 + (255 - sf->fx_param[effect][0]) * 2);
+          }
+#if !defined(ZEPTOCORE_REMOVE_FX_SCRATCH)
+          else if (key_on_buttons[pad_for_effect(FX_SCRATCH) + 4]) {
+            scratch_lfo_hz = sf->fx_param[FX_SCRATCH][0] / 255.0 * 4.0 + 0.1;
+            scratch_lfo_inc = round(SCRATCH_LFO_1_HZ * scratch_lfo_hz);
+          }
+#endif
+#if !defined(ZEPTOCORE_REMOVE_FX_EXPAND)
+          else if (key_on_buttons[pad_for_effect(FX_EXPAND) + 4]) {
+            update_reverb();
+          }
+#endif
         }
       }
       else if (adc_startup == 0)
@@ -654,15 +652,19 @@ void __not_in_flash_func(input_handling)()
       adc_debounce[1]--;
       if (mode_buttons16 == MODE_MASH && single_key > -1)
       {
-        sf->fx_param[single_key - 4][1] = adc * 255 / 4096;
-        if (key_on_buttons[FX_EXPAND + 4])
-        {
+        int8_t mapped_effect = effect_for_pad((uint8_t)(single_key - 4));
+        if (mapped_effect >= 0) {
+          uint8_t effect = (uint8_t)mapped_effect;
+          sf->fx_param[effect][1] = adc * 255 / 4096;
+#if !defined(ZEPTOCORE_REMOVE_FX_EXPAND)
+          if (key_on_buttons[pad_for_effect(FX_EXPAND) + 4]) {
           update_reverb();
-        }
-        else if (key_on_buttons[FX_DELAY + 4])
-        {
+          } else
+#endif
+          if (key_on_buttons[pad_for_effect(FX_DELAY) + 4]) {
           Delay_setDuration(
               delay, powf(2, linlin((float)adc, 0.0f, 4095.0f, 6.64f, 13.28f)));
+          }
         }
       }
       else if (adc_startup == 0)
@@ -849,7 +851,10 @@ void __not_in_flash_func(input_handling)()
       adc_debounce[2]--;
       if (mode_buttons16 == MODE_MASH && single_key > -1)
       {
-        sf->fx_param[single_key - 4][2] = adc * 255 / 4096;
+        int8_t mapped_effect = effect_for_pad((uint8_t)(single_key - 4));
+        if (mapped_effect >= 0) {
+          sf->fx_param[(uint8_t)mapped_effect][2] = adc * 255 / 4096;
+        }
       }
       else if (adc_startup == 0)
       {

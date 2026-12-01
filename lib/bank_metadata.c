@@ -9,7 +9,9 @@
 SampleList *banks[16];
 static SampleList catalogue[16];
 static uint8_t *arena;
+static uint8_t *staging_arena;
 static size_t capacity, used;
+static size_t staging_used;
 static _Atomic unsigned resident = 16, generation;
 volatile MetadataStatus metadata_status = {.resident_bank=16,.loading_bank=16,
                                            .minimum_free_heap=UINT32_MAX};
@@ -165,7 +167,8 @@ static bool finish(void) {
     return true;
 }
 void metadata_catalogue_destroy(void) {
-    metadata_load_cancel();invalidate();free(arena);arena=NULL;capacity=0;
+    metadata_load_cancel();invalidate();free(arena);free(staging_arena);
+    arena=staging_arena=NULL;capacity=used=staging_used=0;
     for(unsigned b=0;b<16;++b) {
         free(catalogue[b].sample);memset(&catalogue[b],0,sizeof catalogue[b]);
         banks[b]=&catalogue[b];
@@ -224,27 +227,30 @@ bool metadata_reserve(void) {
     if(!capacity) {error(META_MEMORY);return false;}
     arena=malloc(capacity);
     if(!arena) {error(META_MEMORY);return false;}
+    staging_arena=malloc(capacity);
+    if(!staging_arena) {free(arena);arena=NULL;error(META_MEMORY);return false;}
     metadata_status.arena_capacity=capacity;return true;
 }
-static void *take(size_t n) {
-    n=aligned(n);if(n>capacity-used)return NULL;
-    void *p=arena+used;used+=n;return p;
+static void *take_staging(size_t n) {
+    n=aligned(n);if(n>capacity-staging_used)return NULL;
+    void *p=staging_arena+staging_used;staging_used+=n;return p;
 }
 bool metadata_load_begin(unsigned bank,uint32_t now) {
     if(opened||!metadata_selection_valid(bank,0)) {error(META_FORMAT);return false;}
-    if(!arena) {error(META_MEMORY);return false;}
-    invalidate();memset(&loader,0,sizeof loader);loader.bank=bank;loader.started=now;loader.active=true;
+    if(!arena||!staging_arena) {error(META_MEMORY);return false;}
+    staging_used=0;memset(&loader,0,sizeof loader);loader.bank=bank;loader.started=now;loader.active=true;
     metadata_status.loading_bank=bank;
     for(unsigned i=0;i<banks[bank]->num_samples;++i) {
         SampleInfo *v=&loader.views[i];*v=*banks[bank]->sample[i].snd[0];
-        if(v->detail_bytes>capacity-used) {error(META_MEMORY);return false;}
-        v->slice_start=take(4u*v->slice_num);v->slice_stop=take(4u*v->slice_num);
-        v->slice_type=take(v->slice_num);
+        if(v->detail_bytes>capacity-staging_used) {error(META_MEMORY);return false;}
+        v->slice_start=take_staging(4u*v->slice_num);
+        v->slice_stop=take_staging(4u*v->slice_num);
+        v->slice_type=take_staging(v->slice_num);
         if(v->version) {
-            v->transients=take(3*sizeof(uint16_t*));
-            v->transients[0]=take(2u*v->transient_num_1);
-            v->transients[1]=take(2u*v->transient_num_2);
-            v->transients[2]=take(2u*v->transient_num_3);
+            v->transients=take_staging(3*sizeof(uint16_t*));
+            v->transients[0]=take_staging(2u*v->transient_num_1);
+            v->transients[1]=take_staging(2u*v->transient_num_2);
+            v->transients[2]=take_staging(2u*v->transient_num_3);
         }
     }
     return true;
@@ -282,16 +288,23 @@ int metadata_load_step(uint32_t now) {
 }
 void metadata_load_cancel(void) {
     if(opened) {f_close(&file);opened=false;}
-    memset(&loader,0,sizeof loader);metadata_status.loading_bank=16;
+    memset(&loader,0,sizeof loader);staging_used=0;metadata_status.loading_bank=16;
 }
 void metadata_publish(void) {
     if(!loader.active||loader.failed||opened||loader.sample!=banks[loader.bank]->num_samples)return;
     loader.active=false;
+    unsigned previous=atomic_load_explicit(&resident,memory_order_acquire);
+    if(previous<16 && previous!=loader.bank) {
+        for(unsigned i=0;i<banks[previous]->num_samples;++i)
+            clear_details(banks[previous]->sample[i].snd[0]);
+    }
     for(unsigned i=0;i<loader.sample;++i) {
         SampleInfo *to=banks[loader.bank]->sample[i].snd[0],*from=&loader.views[i];
         to->slice_start=from->slice_start;to->slice_stop=from->slice_stop;
         to->slice_type=from->slice_type;to->transients=from->transients;
     }
+    uint8_t *old_arena=arena;arena=staging_arena;staging_arena=old_arena;
+    used=staging_used;staging_used=0;
     unsigned g=atomic_load_explicit(&generation,memory_order_relaxed)+1;
     atomic_store_explicit(&generation,g,memory_order_release);
     atomic_store_explicit(&resident,loader.bank,memory_order_release);

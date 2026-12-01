@@ -1,6 +1,7 @@
 // Copyright 2023-2025 Zack Scholl, GPLv3.0
 
 #include "globals.h"
+#include "effect_pad_map.h"
 
 // keys
 #define KEY_A 0
@@ -51,6 +52,11 @@ int8_t single_step_pressed() {
 }
 
 void go_retrigger_3key(uint8_t key1, uint8_t key2, uint8_t key3) {
+  RetriggerGrid_cancel();
+  retrig_grid_phase_active = false;
+  retrig_grid_finish_pending = false;
+  retrig_hold_active = false;
+  retrig_hold_cycle_beats = 0;
   debounce_quantize = 0;
   retrig_vol = 1.0;
   retrig_pitch = PITCH_VAL_MID;
@@ -81,20 +87,18 @@ void go_retrigger_3key(uint8_t key1, uint8_t key2, uint8_t key3) {
   // retrig_ready = true;
 }
 
-void go_retrigger_2key(uint8_t key1, uint8_t key2) {
+static void prepare_retrigger_2key(uint8_t key2, uint8_t *beat_count,
+                                   uint16_t *interval_ticks,
+                                   float *volume_step) {
   uint16_t retrig_times[16] = {
       4, 8, 16, 20, 24, 32, 48, 54, 64, 72, 96, 104, 112, 128, 144, 192,
   };
-  debounce_quantize = 0;
-  retrig_first = true;
-  retrig_beat_num = random_integer_in_range(4, 16) * 2;
-  retrig_timer_reset = retrig_times[key2 - 4];
-  // 96 * random_integer_in_range(1, 6) / random_integer_in_range(2, 12);
-  float total_time = (float)(retrig_beat_num * retrig_timer_reset * 60) /
+  *beat_count = random_integer_in_range(4, 16) * 2;
+  *interval_ticks = retrig_times[key2 - 4];
+  float total_time = (float)(*beat_count * *interval_ticks * 60) /
                      (float)(96 * sf->bpm_tempo);
   if (total_time > 7.0f) {
-    total_time = total_time / 2;
-    retrig_timer_reset = retrig_timer_reset / 2;
+    *interval_ticks = *interval_ticks / 2;
   }
   // if (total_time > 5.0f) {
   //   total_time = total_time / 2;
@@ -117,8 +121,31 @@ void go_retrigger_2key(uint8_t key1, uint8_t key2) {
   //     retrig_beat_num = 1;
   //   }
   // }
-  retrig_vol_step = 1.0 / ((float)retrig_beat_num);
+  *volume_step = 1.0f / (float)*beat_count;
+}
+
+void go_retrigger_2key(uint8_t key1, uint8_t key2) {
+  (void)key1;
+  RetriggerGrid_cancel();
+  retrig_grid_phase_active = false;
+  retrig_grid_finish_pending = false;
+  retrig_hold_active = false;
+  retrig_hold_cycle_beats = 0;
+  debounce_quantize = 0;
+  prepare_retrigger_2key(key2, &retrig_beat_num, &retrig_timer_reset,
+                         &retrig_vol_step);
+  retrig_first = true;
   retrig_ready = true;
+}
+
+void go_retrigger_2key_quantized(uint8_t key1, uint8_t key2) {
+  (void)key1;
+  uint8_t beat_count;
+  uint16_t interval_ticks;
+  float volume_step;
+  debounce_quantize = 0;
+  prepare_retrigger_2key(key2, &beat_count, &interval_ticks, &volume_step);
+  RetriggerGrid_request(beat_count, interval_ticks, volume_step, key1);
 }
 
 void do_button_lights(ButtonMatrix *bm) {
@@ -156,6 +183,15 @@ void go_update_top() {
 
 // toggle the fx
 void toggle_fx(uint8_t fx_num) {
+#if defined(INCLUDE_ZEPTOCORE) && defined(ZEPTOCORE_REMOVE_FX_EXPAND) && \
+    defined(ZEPTOCORE_REMOVE_FX_SCRATCH) && defined(ZEPTOCORE_REMOVE_FX_FILTER) && \
+    defined(ZEPTOCORE_REMOVE_FX_REPITCH)
+  if (pad_for_effect(fx_num) < 0) {
+    sf->fx_active[fx_num] = false;
+    update_fx(fx_num);
+    return;
+  }
+#endif
   if (mode_toggle_momentary) {
     sf->fx_active[fx_num] = true;
   } else {
@@ -188,7 +224,8 @@ void button_key_off_any(uint8_t key) {
   if (key > 3) {
     // if momentary fx, turn off FX
     if (mode_toggle_momentary && mode_buttons16 == MODE_MASH) {
-      toggle_off_fx(key - 4);
+      int8_t effect = effect_for_pad(key - 4);
+      if (effect >= 0) toggle_off_fx((uint8_t)effect);
     }
     // 1-16 off
     // TODO: make this an option?
@@ -261,10 +298,8 @@ void button_key_on_single(uint8_t key) {
     }
     // 1-16
     if (mode_buttons16 == MODE_JUMP) {
-      // 1-16 (jump mode)
-      // do jump
-      debounce_quantize = 2;
-      key_do_physical_jump(key - 4);
+      // 1-16 (jump mode), aligned to the next eighth-note grid boundary.
+      PadGrid_request(key - 4);
       dub_step_break = 0;
       dub_step_divider = 0;
       dub_step_beat = beat_current;
@@ -274,13 +309,16 @@ void button_key_on_single(uint8_t key) {
     } else if (mode_buttons16 == MODE_MASH) {
       // 1-16 (mash mode)
       // do momentary fx
-      toggle_fx(key - 4);
+      int8_t effect = effect_for_pad(key - 4);
+      if (effect >= 0) toggle_fx((uint8_t)effect);
     }
   }
 }
 
+#ifdef INCLUDE_CUEDSOUNDS
 bool cued_sound_selector = false;
 int8_t cued_sound_last_selected = 1;
+#endif
 void button_key_on_double(uint8_t key1, uint8_t key2) {
   if (key_on_buttons[KEY_A] && key_on_buttons[KEY_B]) {
     // make sure KEY_A is on first
@@ -349,7 +387,8 @@ void button_key_on_double(uint8_t key1, uint8_t key2) {
       if (mode_buttons16 == MODE_JUMP) {
         // S+H (jump mode)
         // toggles fx
-        toggle_fx(key2 - 4);
+        int8_t effect = effect_for_pad(key2 - 4);
+        if (effect >= 0) toggle_fx((uint8_t)effect);
       } else if (mode_buttons16 == MODE_MASH) {
         // S+H (mash mode)
         // does jump
@@ -360,9 +399,10 @@ void button_key_on_double(uint8_t key1, uint8_t key2) {
     // H+H
     if (mode_buttons16 == MODE_JUMP) {
       // retrigger
-      go_retrigger_2key(key1, key2);
+      go_retrigger_2key_quantized(key1, key2);
     } else if (mode_buttons16 == MODE_MASH) {
-      toggle_fx(key2 - 4);
+      int8_t effect = effect_for_pad(key2 - 4);
+      if (effect >= 0) toggle_fx((uint8_t)effect);
     }
   } else if (key1 == KEY_B) {
     // A
@@ -410,7 +450,6 @@ void button_key_on_double(uint8_t key1, uint8_t key2) {
           sel_sample_next = ((key2 - 4) % (banks[sel_bank_next]->num_samples));
           tunneling_original_sample = sel_sample_next;
           fil_current_change = true;
-          KEY_C_sample_select = false;
         }
       }
     }
@@ -608,19 +647,6 @@ bool button_handler(ButtonMatrix *bm) {
         } else {
           DebounceDigits_setText(debouncer_digits, "MIDI", led_text_time);
         }
-      } else if (key_pressed[0] == 4 && key_pressed[1] == 7 &&
-                 key_pressed[2] == 19 && key_pressed[3] == 16) {
-        // switch between momentary mode and toggle mode
-        mode_toggle_momentary = !mode_toggle_momentary;
-        // turn all effects off
-        for (uint8_t i = 0; i < 16; i++) {
-          toggle_off_fx(i);
-        }
-        if (mode_toggle_momentary) {
-          DebounceDigits_setText(debouncer_digits, "MOMENTARY", led_text_time);
-        } else {
-          DebounceDigits_setText(debouncer_digits, "TOGGLE", led_text_time);
-        }
       } else if (key_pressed[0] == 16 && key_pressed[1] == 13 &&
                  key_pressed[2] == 10 && key_pressed[3] == 19) {
 #ifdef INCLUDE_CUEDSOUNDS
@@ -676,22 +702,6 @@ bool button_handler(ButtonMatrix *bm) {
         } else {
           DebounceDigits_setText(debouncer_digits, "LOCK OOFFFF",
                                  led_text_time);
-        }
-      } else if (key_pressed[0] == 7 && key_pressed[1] == 10 &&
-                 key_pressed[2] == 13 && key_pressed[3] == 16) {
-        only_play_kicks = !only_play_kicks;
-        if (only_play_kicks) {
-          DebounceDigits_setText(debouncer_digits, "KICKS", led_text_time);
-        } else {
-          DebounceDigits_setText(debouncer_digits, "NORM", led_text_time);
-        }
-      } else if (key_pressed[0] == 16 && key_pressed[1] == 13 &&
-                 key_pressed[2] == 10 && key_pressed[3] == 6) {
-        only_play_snares = !only_play_snares;
-        if (only_play_snares) {
-          DebounceDigits_setText(debouncer_digits, "SNARES", led_text_time);
-        } else {
-          DebounceDigits_setText(debouncer_digits, "NORM", led_text_time);
         }
       } else if (key_pressed[0] == 12 && key_pressed[1] == 15 &&
                  key_pressed[2] == 13 && key_pressed[3] == 14) {
@@ -777,9 +787,14 @@ bool button_handler(ButtonMatrix *bm) {
     key_on_buttons_last[bm->off[i]] = key_on_buttons[bm->off[i]];
     key_on_buttons[bm->off[i]] = 0;
     key_did_go_off[bm->off[i]] = true;
+    if (bm->off[i] == KEY_B) {
+      KEY_C_sample_select = false;
+    }
     button_key_off_any(bm->off[i]);
     if (bm->off[i] == KEY_A || bm->off[i] == KEY_D) {
+#ifdef INCLUDE_CUEDSOUNDS
       cued_sound_selector = false;
+#endif
     }
     maybe_toggle_jump_page_lock_on_d_release(bm->off[i]);
     // printf("turned off %d\n", bm->off[i]);
@@ -1302,7 +1317,8 @@ bool button_handler(ButtonMatrix *bm) {
       }
       for (uint8_t i = 0; i < 16; i++) {
         if (sf->fx_active[i]) {
-          LEDS_set(leds, i + 4, LED_BRIGHT);
+          int8_t pad = pad_for_effect(i);
+          if (pad >= 0) LEDS_set(leds, pad + 4, LED_BRIGHT);
         }
       }
     }

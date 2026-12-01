@@ -55,10 +55,13 @@ its target halfway through an open.
 Cross-bank selection runs through `REQUESTED`, `FADING_OUT`, `LOADING`,
 `COMMITTING`, then `IDLE`. The existing fade envelope is applied to the final
 output, including effect tails from a silent source. After fade completion the
-foreground obtains the existing audio/filesystem acknowledgement. Only then can
-it invalidate pointers and reuse the arena. Each loader step performs at most
-one open, close or read of at most 512 bytes. Control and USB polling continues
-between steps.
+foreground obtains the existing audio/filesystem acknowledgement. Target
+metadata reads and the prepared-file open run on the audio core only after the
+current block has been queued; each step performs at most one open, close or
+read of at most 512 bytes. This keeps foreground file ownership from withholding
+audio blocks while the target bank loads. The foreground commits the prepared
+bank at the next 1/8-note transport boundary, then publishes metadata and the
+new playback file together.
 
 The complete bank and selected playback file publish under ownership. Ordinary
 transitions retain the existing relative phase calculation, including variation

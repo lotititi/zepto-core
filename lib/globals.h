@@ -98,6 +98,13 @@ uint8_t retrig_beat_num = 0;
 uint16_t retrig_timer_reset = 96;
 bool retrig_first = false;
 bool retrig_ready = false;
+bool retrig_grid_phase_active = false;
+bool retrig_grid_finish_pending = false;
+bool retrig_hold_active = false;
+uint8_t retrig_hold_key = 0;
+uint8_t retrig_hold_cycle_beats = 0;
+int64_t retrig_grid_phase_origin = 0;
+int64_t retrig_grid_finish_tick = 0;
 volatile float retrig_vol = 1.0;
 float retrig_vol_step = 0;
 volatile uint8_t retrig_pitch = 48;
@@ -111,7 +118,9 @@ float scratch_lfo_hz = 0.7;
 
 bool only_play_kicks = false;
 bool only_play_snares = false;
+#ifdef INCLUDE_CUEDSOUNDS
 int8_t do_layer_kicks = -1;
+#endif
 
 // random things
 uint16_t probability_of_random_jump = 0;

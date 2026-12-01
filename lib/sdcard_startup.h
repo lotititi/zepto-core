@@ -332,6 +332,7 @@ void check_setup_files() {
   load_settings("settings");
 }
 
+#if !defined(ZEPTOCORE_REMOVE_FX_EXPAND)
 void update_reverb() {
   if (freeverb == NULL) {
     return;
@@ -351,6 +352,7 @@ void update_reverb() {
   }
   FV_Reverb_set_wet(freeverb, sf->fx_param[FX_EXPAND][1] * Q16_16_1 / 255);
 }
+#endif
 
 bool filter_was_activated = false;
 void update_fx(uint8_t fx_num) {
@@ -416,9 +418,13 @@ void update_fx(uint8_t fx_num) {
       Delay_setActive(delay, sf->fx_active[fx_num]);
       break;
     case FX_EXPAND:
+#if defined(ZEPTOCORE_REMOVE_FX_EXPAND)
+      sf->fx_active[fx_num] = false;
+#else
       if (sf->fx_active[fx_num]) {
         update_reverb();
       }
+#endif
       break;
     case FX_TIGHTEN:
       if (sf->fx_active[fx_num]) {
@@ -428,6 +434,13 @@ void update_fx(uint8_t fx_num) {
       }
       break;
     case FX_REPITCH:
+#if defined(ZEPTOCORE_REMOVE_FX_REPITCH)
+      sf->fx_active[fx_num] = false;
+      Envelope2_reset(envelope_pitch, BLOCKS_PER_SECOND,
+                      Envelope2_update(envelope_pitch), 1.0,
+                      linlin((float)sf->fx_param[FX_REPITCH][1], 0.0, 255.0,
+                             0.25, 4.0));
+#else
       if (sf->fx_active[fx_num]) {
         Envelope2_reset(
             envelope_pitch, BLOCKS_PER_SECOND, Envelope2_update(envelope_pitch),
@@ -439,6 +452,7 @@ void update_fx(uint8_t fx_num) {
             1.0,
             linlin((float)sf->fx_param[FX_REPITCH][1], 0.0, 255.0, 0.25, 4.0));
       }
+#endif
       break;
     // case FX_SPEEDUP:
     //   if (sf->fx_active[fx_num]) {
@@ -456,6 +470,7 @@ void update_fx(uint8_t fx_num) {
                         ENVELOPE_PITCH_THRESHOLD / 2,
           linlin((float)sf->fx_param[FX_TAPE_STOP][0], 0.0, 255.0, 0.15, 6.0));
       } else {
+#if !defined(ZEPTOCORE_REMOVE_FX_REPITCH)
         if (sf->fx_active[FX_REPITCH]) {
           Envelope2_reset(
             envelope_pitch, BLOCKS_PER_SECOND, Envelope2_update(envelope_pitch),
@@ -463,16 +478,30 @@ void update_fx(uint8_t fx_num) {
               linlin((float)sf->fx_param[FX_TAPE_STOP][1], 0.0, 255.0, 0.15,
                      6.0));
         } else {
+#endif
           Envelope2_reset(envelope_pitch, BLOCKS_PER_SECOND,
                           Envelope2_update(envelope_pitch), 1.0,
                         linlin((float)sf->fx_param[FX_TAPE_STOP][1], 0.0, 255.0,
                                0.15, 6.0));
+#if !defined(ZEPTOCORE_REMOVE_FX_REPITCH)
         }
+#endif
       }
       break;
     case FX_FUZZ:
       break;
     case FX_FILTER:
+#if defined(ZEPTOCORE_REMOVE_FX_FILTER)
+      sf->fx_active[fx_num] = false;
+      if (filter_was_activated) {
+        filter_was_activated = false;
+        EnvelopeLinearInteger_reset(
+            envelope_filter, BLOCKS_PER_SECOND,
+            EnvelopeLinearInteger_update(envelope_filter, NULL),
+            global_filter_index,
+            linlin((float)sf->fx_param[FX_FILTER][1], 0, 255, 0.5, 5));
+      }
+#else
       if (sf->fx_active[FX_FILTER] && !filter_was_activated) {
         // turn on filter
         filter_was_activated = true;
@@ -492,6 +521,7 @@ void update_fx(uint8_t fx_num) {
             global_filter_index,
             linlin(sf->fx_param[FX_FILTER][1], 0, 255, 0.5, 5));
       }
+#endif
       break;
     // case FX_VOLUME_RAMP:
     //   if (sf->fx_active[FX_VOLUME_RAMP]) {
@@ -503,9 +533,13 @@ void update_fx(uint8_t fx_num) {
     //   }
     //   break;
     case FX_SCRATCH:
+#if defined(ZEPTOCORE_REMOVE_FX_SCRATCH)
+      sf->fx_active[fx_num] = false;
+#else
       scratch_lfo_val = 0;
       scratch_lfo_hz = sf->fx_param[FX_SCRATCH][0] / 255.0 * 4.0 + 0.1;
       scratch_lfo_inc = round(SCRATCH_LFO_1_HZ * scratch_lfo_hz);
+#endif
       break;
     case FX_TIMESTRETCH:
       Gate_set_active(audio_gate, !sf->fx_active[FX_TIMESTRETCH]);
@@ -863,12 +897,14 @@ void sdcard_startup() {
 
 // Called after all device controls and required startup allocations exist.
 static void metadata_optional_reverb(void) {
+#if !defined(ZEPTOCORE_REMOVE_FX_EXPAND)
   void *headroom=malloc(8192);
   if(headroom && metadata_status.arena_capacity) {
     freeverb=FV_Reverb_malloc(FV_INITIALROOM,FV_INITIALDAMP,FV_INITIALWET,FV_INITIALDRY);
     update_reverb();
   }
   free(headroom);
+#endif
   metadata_status.minimum_free_heap=getFreeHeap();
   audio_media_boot_complete();
 }

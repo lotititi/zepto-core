@@ -7,6 +7,8 @@ static _Atomic uint32_t audio_media_recovery;
 static _Atomic uint32_t audio_file_generation;
 static FRESULT audio_file_last_result;
 static void audio_media_io_failed(FRESULT result);
+static FIL bank_transition_prepared_file;
+static char bank_transition_prepared_name[32];
 
 #if AUDIO_PREPARE_NEXT
 static FIL audio_prepared_file;
@@ -111,6 +113,45 @@ static FRESULT audio_file_open(const char *path) {
         memset(&fil_current,0,sizeof fil_current);audio_media_io_failed(result);
     }
     return result;
+}
+static void audio_file_cancel_bank_prepare(void) {
+    seek_maps_detach(&bank_transition_prepared_file);
+    if(bank_transition_prepared_file.obj.fs)
+        audio_media_io_failed(zd_f_close(&bank_transition_prepared_file));
+    memset(&bank_transition_prepared_file,0,sizeof bank_transition_prepared_file);
+    bank_transition_prepared_name[0]=0;
+}
+static FRESULT audio_file_prepare_bank(const char *path) {
+    audio_file_cancel_bank_prepare();
+    size_t length=strlen(path);
+    if(length>=sizeof bank_transition_prepared_name)return FR_INVALID_NAME;
+    FRESULT result=zd_f_open(&bank_transition_prepared_file,path,FA_READ);
+    if(result==FR_OK)
+        memmove(bank_transition_prepared_name,path,length+1);
+    audio_media_io_failed(result);
+    return result;
+}
+static FRESULT audio_file_adopt_bank_prepare(const char *path) {
+    if(!bank_transition_prepared_file.obj.fs||
+       strcmp(path,bank_transition_prepared_name))return FR_INVALID_OBJECT;
+    FRESULT result=audio_file_close();
+    if(result!=FR_OK)return result;
+    size_t length=strlen(path);
+    if(length>=sizeof fil_current_name)return FR_INVALID_NAME;
+    memmove(fil_current_name,path,length+1);
+    fil_current=bank_transition_prepared_file;
+    memset(&bank_transition_prepared_file,0,sizeof bank_transition_prepared_file);
+    bank_transition_prepared_name[0]=0;
+    if(!fil_current.cltbl)seek_maps_attach(&fil_current,fil_current_name);
+#if defined(SEEK_DIAGNOSTICS) && SEEK_DIAGNOSTICS
+    uint16_t trace_id;
+    if(seek_maps_file_id(fil_current_name,&trace_id))zd_switch_file(trace_id);
+#endif
+    last_seeked=UINT32_MAX;
+    audio_file_generation=audio_file_generation+1;
+    if(!audio_file_generation)audio_file_generation=1;
+    fil_is_open=true;audio_file_last_result=FR_OK;
+    return FR_OK;
 }
 // The normal startup lifecycle handles recovery from uncertain media. A full
 // restart reloads .info/DSP state too, which an in-place FIL reopen cannot do for

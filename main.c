@@ -87,6 +87,11 @@ bool __not_in_flash_func(timer_step)() {
     key_jump_debounce = 0;
     dub_step_break = -1;
     retrig_beat_num = 0;
+    RetriggerGrid_cancel();
+    retrig_grid_phase_active = false;
+    retrig_grid_finish_pending = false;
+    retrig_hold_active = false;
+    retrig_hold_cycle_beats = 0;
     beat_current = -1;
     playback_stopped = false;
     // restart the sequencers
@@ -134,6 +139,56 @@ bool __not_in_flash_func(timer_step)() {
   }
 
   bpm_timer_counter++;
+
+  if (retrig_hold_active && retrig_hold_key < BUTTONMATRIX_BUTTONS_MAX &&
+      key_on_buttons[retrig_hold_key] == 0) {
+    retrig_hold_active = false;
+    retrig_grid_finish_tick = RetriggerGrid_next_boundary(bpm_timer_counter);
+    retrig_grid_finish_pending = true;
+  }
+
+  if (retrig_grid_finish_pending &&
+      bpm_timer_counter >= retrig_grid_finish_tick) {
+    retrig_grid_finish_pending = false;
+    retrig_grid_phase_active = false;
+    retrig_hold_active = false;
+    retrig_hold_cycle_beats = 0;
+    retrig_beat_num = 0;
+    retrig_ready = false;
+    retrig_vol = 1.0;
+    retrig_pitch = PITCH_VAL_MID;
+    if (fil_is_open && debounce_quantize == 0) {
+      do_update_phase_from_beat_current();
+    }
+    if (retrig_filter_original > 0) {
+      if (global_filter_index != retrig_filter_original) {
+        global_filter_index = retrig_filter_original;
+        for (uint8_t channel = 0; channel < 2; channel++) {
+          ResonantFilter_setFc(resFilter[channel], global_filter_index);
+        }
+      }
+      retrig_filter_original = 0;
+    }
+  }
+
+  RetriggerGridRequest retrig_grid_request;
+  if (RetriggerGrid_take(bpm_timer_counter, &retrig_grid_request)) {
+    if (retrig_grid_request.hold_key < BUTTONMATRIX_BUTTONS_MAX &&
+        key_on_buttons[retrig_grid_request.hold_key] > 0) {
+      retrig_beat_num = retrig_grid_request.beat_count;
+      retrig_timer_reset = retrig_grid_request.interval_ticks;
+      retrig_vol_step = retrig_grid_request.volume_step;
+      retrig_first = true;
+      retrig_ready = true;
+      retrig_grid_phase_origin = bpm_timer_counter;
+      retrig_grid_phase_active = true;
+      retrig_grid_finish_tick = retrig_grid_request.finish_tick;
+      retrig_grid_finish_pending = false;
+      retrig_hold_active = true;
+      retrig_hold_key = retrig_grid_request.hold_key;
+      retrig_hold_cycle_beats = retrig_grid_request.beat_count;
+    }
+  }
 
   bool do_splice_trigger = (bpm_timer_counter % (banks[sel_bank_cur]
                                                      ->sample[sel_sample_cur]
@@ -275,7 +330,15 @@ bool __not_in_flash_func(timer_step)() {
     }
   }
   if (retrig_beat_num > 0) {
-    if (bpm_timer_counter % retrig_timer_reset == 0) {
+    int64_t retrig_elapsed =
+        bpm_timer_counter -
+        (retrig_grid_phase_active ? retrig_grid_phase_origin : 0);
+    bool retrig_tick =
+        retrig_grid_phase_active
+            ? retrig_elapsed >= 0 &&
+                  retrig_elapsed % retrig_timer_reset == 0
+            : bpm_timer_counter % retrig_timer_reset == 0;
+    if (retrig_tick) {
       if (retrig_ready) {
         if (retrig_first) {
           // generate random value between 0 and 1
@@ -311,18 +374,29 @@ bool __not_in_flash_func(timer_step)() {
         }
         retrig_beat_num--;
         if (retrig_beat_num == 0) {
-          retrig_ready = false;
-          retrig_vol = 1.0;
-          retrig_pitch = PITCH_VAL_MID;
-          // reset filter
-          if (retrig_filter_original > 0) {
-            if (global_filter_index != retrig_filter_original) {
-              global_filter_index = retrig_filter_original;
-              for (uint8_t channel = 0; channel < 2; channel++) {
-                ResonantFilter_setFc(resFilter[channel], global_filter_index);
+          if (retrig_hold_active &&
+              key_on_buttons[retrig_hold_key] > 0) {
+            retrig_beat_num = retrig_hold_cycle_beats;
+          } else if (retrig_grid_phase_active &&
+              bpm_timer_counter < retrig_grid_finish_tick) {
+            retrig_beat_num = 1;
+            retrig_ready = false;
+            retrig_grid_finish_pending = true;
+          } else {
+            retrig_ready = false;
+            retrig_grid_phase_active = false;
+            retrig_vol = 1.0;
+            retrig_pitch = PITCH_VAL_MID;
+            // reset filter
+            if (retrig_filter_original > 0) {
+              if (global_filter_index != retrig_filter_original) {
+                global_filter_index = retrig_filter_original;
+                for (uint8_t channel = 0; channel < 2; channel++) {
+                  ResonantFilter_setFc(resFilter[channel], global_filter_index);
+                }
               }
+              retrig_filter_original = 0;
             }
-            retrig_filter_original = 0;
           }
         }
         if (sf->do_retrig_volume_ramps && retrig_vol < 1.0) {
@@ -435,8 +509,21 @@ bool __not_in_flash_func(timer_step)() {
     }
   }
 
+#ifdef INCLUDE_ZEPTOCORE
+  bool pad_grid_triggered = false;
+  uint8_t grid_beat;
+  if (PadGrid_take(bpm_timer_counter, &grid_beat)) {
+    key_do_physical_jump(grid_beat);
+    pad_grid_triggered = true;
+  }
+#endif
+
   if (retrig_beat_num > 0 || planned_retrig_beat_num > 0) {
     // Retrig active - skip normal beat processing
+#ifdef INCLUDE_ZEPTOCORE
+  } else if (pad_grid_triggered) {
+    // The queued pad jump already published this boundary's slice phase.
+#endif
   } else if (sequencerhandler[0].playing &&
              banks[sel_bank_cur]
                      ->sample[sel_sample_cur]
@@ -485,7 +572,11 @@ bool __not_in_flash_func(timer_step)() {
       // keep to the beat
       bool should_update_phase = true;
       if (variable_splicing &&
-          (key_jump_debounce > 0 || sf->fx_active[FX_SCRATCH])) {
+          (key_jump_debounce > 0
+#if !defined(ZEPTOCORE_REMOVE_FX_SCRATCH)
+           || sf->fx_active[FX_SCRATCH]
+#endif
+           )) {
         // Leave both the logical beat and its deadline alone while a phase
         // publication is suppressed, rather than skipping slices on retry.
         if (key_jump_debounce > 0) key_jump_debounce--;
@@ -619,8 +710,11 @@ bool __not_in_flash_func(timer_step)() {
         }
 #endif
         // printf("beat_current: %d\n", beat_current);
-        if (should_update_phase && key_jump_debounce == 0 &&
-            !sf->fx_active[FX_SCRATCH]) {
+        if (should_update_phase && key_jump_debounce == 0
+#if !defined(ZEPTOCORE_REMOVE_FX_SCRATCH)
+            && !sf->fx_active[FX_SCRATCH]
+#endif
+            ) {
           // printf("[main] beat_current: %d, beat_total: %d\n", beat_current,
           //        beat_total);
           if (do_update_phase_from_beat_current() && variable_reset)

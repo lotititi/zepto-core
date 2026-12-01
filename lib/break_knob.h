@@ -90,6 +90,11 @@ const uint8_t retrig_timer_dividers[15] = {8, 6, 4, 4, 4, 3, 2, 2,
 void do_do_retrigger(uint8_t effect, bool on, bool pitch_changes) {
   // retrigger no pitch
   if (on && retrig_beat_num == 0) {
+    RetriggerGrid_cancel();
+    retrig_grid_phase_active = false;
+    retrig_grid_finish_pending = false;
+    retrig_hold_active = false;
+    retrig_hold_cycle_beats = 0;
     sf->do_retrig_pitch_changes = pitch_changes;
     debounce_quantize = 0;
     retrig_first = true;
@@ -112,6 +117,11 @@ void do_do_retrigger(uint8_t effect, bool on, bool pitch_changes) {
     }
     retrig_ready = true;
   } else if (!on) {
+    RetriggerGrid_cancel();
+    retrig_grid_phase_active = false;
+    retrig_grid_finish_pending = false;
+    retrig_hold_active = false;
+    retrig_hold_cycle_beats = 0;
     retrig_beat_num = 0;
     retrig_ready = false;
     retrig_vol = 1.0;
@@ -274,6 +284,9 @@ void break_fx_toggle(uint8_t effect, bool on) {
       break;
     case 10:
       // pitch down
+#if defined(INCLUDE_ZEPTOCORE) && defined(ZEPTOCORE_REMOVE_FX_REPITCH)
+      break;
+#else
       if (on && !sf->fx_active[FX_REPITCH]) {
         if (sf->bpm_tempo < 180 && sf->bpm_tempo > 120) {
           sf->fx_param[FX_REPITCH][0] = 0;
@@ -285,9 +298,13 @@ void break_fx_toggle(uint8_t effect, bool on) {
         sf->fx_active[FX_REPITCH] = on;
         update_fx(FX_REPITCH);
       }
+#endif
       break;
     case 11:
       // pitch up
+#if defined(INCLUDE_ZEPTOCORE) && defined(ZEPTOCORE_REMOVE_FX_REPITCH)
+      break;
+#else
       if (on && !sf->fx_active[FX_REPITCH]) {
         if (sf->bpm_tempo < 180 && sf->bpm_tempo > 120) {
           sf->fx_param[FX_REPITCH][0] = 255;
@@ -299,6 +316,7 @@ void break_fx_toggle(uint8_t effect, bool on) {
         sf->fx_active[FX_REPITCH] = on;
         update_fx(FX_REPITCH);
       }
+#endif
       break;
     case 12:
       // if (retrig_beat_num == 0) {
