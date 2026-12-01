@@ -61,4 +61,27 @@ int64_t RetriggerGrid_next_boundary(int64_t tick) {
                         : tick + RETRIGGER_GRID_TICKS_PER_16TH - remainder;
 }
 
+uint16_t RetriggerGrid_pad_repeat_interval(uint16_t adc) {
+  if (adc >= 3072) {
+    return RETRIGGER_GRID_TICKS_PER_16TH / 4;
+  }
+  if (adc >= 2048) {
+    return RETRIGGER_GRID_TICKS_PER_16TH / 2;
+  }
+  if (adc >= 1024) {
+    return RETRIGGER_GRID_TICKS_PER_16TH;
+  }
+  return RETRIGGER_GRID_TICKS_PER_16TH * 2;
+}
+
+int64_t RetriggerGrid_next_interval_boundary(int64_t tick,
+                                              uint16_t interval_ticks) {
+  if (tick < 0 || interval_ticks == 0) {
+    return 0;
+  }
+  const int64_t remainder = tick % interval_ticks;
+  return remainder == 0 ? tick + interval_ticks
+                        : tick + interval_ticks - remainder;
+}
+
 void RetriggerGrid_cancel(void) { retrigger_grid_pending = false; }

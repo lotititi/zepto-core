@@ -9,8 +9,11 @@ int main(void) {
   uint8_t beat = 255;
   assert(!PadGrid_take(96, &beat));
   PadGrid_request(7);
+  assert(PadGrid_is_pending_for(7));
+  assert(!PadGrid_is_pending_for(6));
   assert(!PadGrid_take(95, &beat));
   assert(PadGrid_take(96, &beat) && beat == 7);
+  assert(!PadGrid_is_pending_for(7));
   assert(!PadGrid_take(144, &beat));
 
   PadGrid_request(15);

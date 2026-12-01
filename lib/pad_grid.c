@@ -17,6 +17,10 @@ void PadGrid_request(uint8_t beat) {
   pad_grid.beat = beat;
 }
 
+bool PadGrid_is_pending_for(uint8_t beat) {
+  return pad_grid.pending && pad_grid.beat == beat;
+}
+
 bool PadGrid_take(int64_t bpm_timer_counter, uint8_t *beat) {
   if (!pad_grid.pending || bpm_timer_counter < 0 ||
       bpm_timer_counter % PAD_GRID_8TH_TICKS != 0) {

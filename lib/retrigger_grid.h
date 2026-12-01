@@ -22,6 +22,9 @@ bool RetriggerGrid_take(int64_t bpm_timer_counter,
 int64_t RetriggerGrid_finish_tick(int64_t start_tick, uint8_t beat_count,
                                   uint16_t interval_ticks);
 int64_t RetriggerGrid_next_boundary(int64_t tick);
+uint16_t RetriggerGrid_pad_repeat_interval(uint16_t adc);
+int64_t RetriggerGrid_next_interval_boundary(int64_t tick,
+                                              uint16_t interval_ticks);
 void RetriggerGrid_cancel(void);
 
 #endif

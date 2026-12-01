@@ -523,7 +523,23 @@ void __not_in_flash_func(input_handling)()
       }
       else if (adc_startup == 0)
       {
-        if (button_is_pressed(KEY_A))
+        int8_t held_pad = single_step_pressed();
+        bool pad_repeat_controls =
+            pad_repeat_active && held_pad >= 0 &&
+            pad_repeat_key == (uint8_t)(held_pad + 4) &&
+            !button_is_pressed(KEY_A) && !button_is_pressed(KEY_B) &&
+            !button_is_pressed(KEY_C) && !button_is_pressed(KEY_D);
+        if (pad_repeat_controls)
+        {
+#ifdef INCLUDE_MIDI
+          MidiOut_cc(midiout[0], cc_pitch, adc * 127 / 4096);
+#endif
+          set_pitch_from_y_adc(adc);
+          clear_debouncers();
+          DebounceUint8_set(debouncer_uint8[DEBOUNCE_UINT8_LED_TRIANGLE],
+                            adc * 255 / 4096, 250);
+        }
+        else if (button_is_pressed(KEY_A))
         {
 #ifdef INCLUDE_MIDI
           // send out midi cc
@@ -543,29 +559,38 @@ void __not_in_flash_func(input_handling)()
         {
 #ifdef INCLUDE_MIDI
           // send out midi cc
-          MidiOut_cc(midiout[0], cc_randsequence, adc * 127 / 4096);
-#endif
-          make_random_sequence(adc * 255 / 4096);
-        }
-        else if (button_is_pressed(KEY_C))
-        {
-          // C + X
-#ifdef INCLUDE_MIDI
-          // send out midi cc
-          MidiOut_cc(midiout[0], cc_sampleselect, adc * 127 / 4096);
-#endif
-          sample_selection_index = adc_raw * sample_selection_num / 4096;
-        }
-        else if (button_is_pressed(KEY_D))
-        {
-#ifdef INCLUDE_MIDI
-          // send out midi cc
           MidiOut_cc(midiout[0], cc_randjump, adc * 127 / 4096);
 #endif
           probability_of_random_jump = adc * 100 / 4096;
           clear_debouncers();
           DebounceUint8_set(debouncer_uint8[DEBOUNCE_UINT8_LED_RANDOM1],
                             adc * 255 / 4096, 100);
+        }
+        else if (button_is_pressed(KEY_C))
+        {
+          // C + X
+#ifdef INCLUDE_MIDI
+          // send out midi cc
+          MidiOut_cc(midiout[0], cc_randtunnel, adc * 127 / 4096);
+#endif
+          probability_of_random_tunnel = adc * 1000 / 4096;
+          if (probability_of_random_tunnel < 100)
+          {
+            probability_of_random_tunnel = 0;
+          }
+          clear_debouncers();
+          DebounceUint8_set(debouncer_uint8[DEBOUNCE_UINT8_LED_RANDOM2],
+                            adc * 255 / 4096, 100);
+        }
+        else if (button_is_pressed(KEY_D))
+        {
+#ifdef INCLUDE_MIDI
+          // send out midi cc
+          MidiOut_cc(midiout[0], cc_sampleselect, adc * 127 / 4096);
+#endif
+          if (sample_selection_num > 0 && sample_selection != NULL) {
+            sample_selection_index = adc * sample_selection_num / 4096;
+          }
         }
         else
         {
@@ -590,7 +615,8 @@ void __not_in_flash_func(input_handling)()
     else if (debounce_sample_selection > 0)
     {
       debounce_sample_selection--;
-      if (debounce_sample_selection == 0)
+      if (debounce_sample_selection == 0 && sample_selection_num > 0 &&
+          sample_selection != NULL)
       {
         uint8_t f_sel_bank_next = sample_selection[sample_selection_index].bank;
         uint8_t f_sel_sample_next =
@@ -669,47 +695,29 @@ void __not_in_flash_func(input_handling)()
       }
       else if (adc_startup == 0)
       {
-        if (button_is_pressed(KEY_A))
+        int8_t held_pad = single_step_pressed();
+        bool pad_repeat_controls =
+            pad_repeat_active && held_pad >= 0 &&
+            pad_repeat_key == (uint8_t)(held_pad + 4) &&
+            !button_is_pressed(KEY_A) && !button_is_pressed(KEY_B) &&
+            !button_is_pressed(KEY_C) && !button_is_pressed(KEY_D);
+        if (pad_repeat_controls)
+        {
+#ifdef INCLUDE_MIDI
+          MidiOut_cc(midiout[0], cc_djfilter, adc * 127 / 4096);
+#endif
+          set_filter_from_y_adc(adc);
+          clear_debouncers();
+          DebounceUint8_set(debouncer_uint8[DEBOUNCE_UINT8_LED_SPIRAL1],
+                            adc * 255 / 4096, 200);
+        }
+        else if (button_is_pressed(KEY_A))
         {
 #ifdef INCLUDE_MIDI
           // send out midi cc
           MidiOut_cc(midiout[0], cc_djfilter, adc * 127 / 4096);
 #endif
-#if DJ_FILTER
-          for (uint8_t channel = 0; channel < 2; channel++)
-          {
-            const uint16_t filter_zero_spacing = 500;
-            if (adc < 2048 - filter_zero_spacing)
-            {
-              global_filter_index =
-                  adc * (resonantfilter_fc_max) / (2048 - filter_zero_spacing);
-              global_filter_lphp = 0;
-              ResonantFilter_setFilterType(resFilter[channel],
-                                           global_filter_lphp);
-              ResonantFilter_setFc(resFilter[channel], global_filter_index);
-            }
-            else if (adc > 2048 + filter_zero_spacing)
-            {
-              global_filter_index = (adc - (2048 + filter_zero_spacing)) *
-                                    (resonantfilter_fc_max) /
-                                    (2048 - filter_zero_spacing);
-              global_filter_lphp = 1;
-              ResonantFilter_setFilterType(resFilter[channel],
-                                           global_filter_lphp);
-              ResonantFilter_setFc(resFilter[channel], global_filter_index);
-            }
-            else
-            {
-              global_filter_index = resonantfilter_fc_max;
-              global_filter_lphp = 0;
-              ResonantFilter_setFilterType(resFilter[channel],
-                                           global_filter_lphp);
-              ResonantFilter_setFc(resFilter[channel], resonantfilter_fc_max);
-            }
-          }
-#else
-          set_global_lpf_cutoff(adc, 4095);
-#endif
+          set_filter_from_y_adc(adc);
           clear_debouncers();
           DebounceUint8_set(debouncer_uint8[DEBOUNCE_UINT8_LED_SPIRAL1],
                             adc * 255 / 4096, 200);
@@ -722,21 +730,7 @@ void __not_in_flash_func(input_handling)()
 #endif
 
           int16_t adc_original = adc;
-          if (adc < 2048 - 200)
-          {
-            sf->pitch_val_index = adc * PITCH_VAL_MID / (2048 - 200);
-          }
-          else if (adc > 2048 + 200)
-          {
-            adc -= 2048 + 200;
-            sf->pitch_val_index =
-                adc * (PITCH_VAL_MAX - PITCH_VAL_MID) / (2048 - 200) +
-                PITCH_VAL_MID;
-          }
-          else
-          {
-            sf->pitch_val_index = PITCH_VAL_MID;
-          }
+          set_pitch_from_y_adc(adc);
           clear_debouncers();
           DebounceUint8_set(debouncer_uint8[DEBOUNCE_UINT8_LED_TRIANGLE],
                             adc_original * 255 / 4096, 250);
@@ -746,28 +740,25 @@ void __not_in_flash_func(input_handling)()
           // C + Y
 #ifdef INCLUDE_MIDI
           // send out midi cc
-          MidiOut_cc(midiout[0], cc_randtunnel, adc * 127 / 4096);
+          MidiOut_cc(midiout[0], cc_randsequence, adc * 127 / 4096);
 #endif
-          probability_of_random_tunnel = adc * 1000 / 4096;
-          if (probability_of_random_tunnel < 100)
-          {
-            probability_of_random_tunnel = 0;
-          }
-          clear_debouncers();
-          DebounceUint8_set(debouncer_uint8[DEBOUNCE_UINT8_LED_RANDOM2],
-                            adc * 255 / 4096, 100);
+          make_random_sequence(adc * 255 / 4096);
         }
         else if (button_is_pressed(KEY_D))
         {
           // D + Y
 #ifdef INCLUDE_MIDI
           // send out midi cc
-          MidiOut_cc(midiout[0], cc_randfx, adc * 127 / 4096);
+          MidiOut_cc(midiout[0], cc_quantize, adc * 127 / 4096);
 #endif
-          break_knob_set_point = adc * 1024 / 4096;
+          const uint8_t quantizations[10] = {1, 6, 12, 24, 48,
+                                             64, 96, 144, 192, 192};
+          Sequencer_quantize(
+              sf->sequencers[mode_buttons16][sf->sequence_sel[mode_buttons16]],
+              quantizations[adc * 9 / 4096]);
           clear_debouncers();
-          DebounceUint8_set(debouncer_uint8[DEBOUNCE_UINT8_LED_RANDOM2],
-                            adc * 255 / 4096, 100);
+          DebounceUint8_set(debouncer_uint8[DEBOUNCE_UINT8_LED_WALL],
+                            adc * 255 / 4096, 200);
         }
         else
         {
@@ -858,7 +849,14 @@ void __not_in_flash_func(input_handling)()
       }
       else if (adc_startup == 0)
       {
-        if (button_is_pressed(KEY_A))
+        int8_t held_pad = single_step_pressed();
+        if (mode_buttons16 == MODE_JUMP && held_pad >= 0 &&
+            !button_is_pressed(KEY_A) && !button_is_pressed(KEY_B) &&
+            !button_is_pressed(KEY_C) && !button_is_pressed(KEY_D))
+        {
+          set_pad_repeat_from_z(adc);
+        }
+        else if (button_is_pressed(KEY_A))
         {
 #ifdef INCLUDE_MIDI
           // send out midi cc
@@ -898,17 +896,12 @@ void __not_in_flash_func(input_handling)()
         {
 #ifdef INCLUDE_MIDI
           // send out midi cc
-          MidiOut_cc(midiout[0], cc_quantize, adc * 127 / 4096);
+          MidiOut_cc(midiout[0], cc_randfx, adc * 127 / 4096);
 #endif
-
-          const uint8_t quantizations[10] = {1, 6, 12, 24, 48,
-                                             64, 96, 144, 192, 192};
-          Sequencer_quantize(
-              sf->sequencers[mode_buttons16][sf->sequence_sel[mode_buttons16]],
-              quantizations[adc * 9 / 4096]);
+          break_knob_set_point = adc * 1024 / 4096;
           clear_debouncers();
-          DebounceUint8_set(debouncer_uint8[DEBOUNCE_UINT8_LED_WALL],
-                            adc * 255 / 4096, 200);
+          DebounceUint8_set(debouncer_uint8[DEBOUNCE_UINT8_LED_RANDOM2],
+                            adc * 255 / 4096, 100);
         }
         else if (button_is_pressed(KEY_D))
         {

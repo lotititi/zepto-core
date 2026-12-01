@@ -15,6 +15,7 @@ typedef struct PadGridState {
 
 void PadGrid_init(void);
 void PadGrid_request(uint8_t beat);
+bool PadGrid_is_pending_for(uint8_t beat);
 bool PadGrid_take(int64_t bpm_timer_counter, uint8_t *beat);
 
 #endif

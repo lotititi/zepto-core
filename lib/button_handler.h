@@ -51,6 +51,50 @@ int8_t single_step_pressed() {
   return -1;
 }
 
+static void start_pad_repeat(uint8_t key) {
+  if (mode_buttons16 != MODE_JUMP || key < 4 ||
+      key >= BUTTONMATRIX_BUTTONS_MAX) {
+    return;
+  }
+
+  uint8_t step = key - 4;
+  pad_repeat_restore_controls();
+  pad_repeat_capture_controls();
+  pad_repeat_active = true;
+  pad_repeat_key = key;
+  pad_repeat_waiting_initial = PadGrid_is_pending_for(step);
+  if (!pad_repeat_waiting_initial) {
+    pad_repeat_next_tick = RetriggerGrid_next_interval_boundary(
+        bpm_timer_counter, pad_repeat_interval_ticks);
+  }
+}
+
+static void set_pad_repeat_from_z(uint16_t adc) {
+  int8_t step = single_step_pressed();
+  if (!pad_repeat_active || step < 0 ||
+      pad_repeat_key != (uint8_t)(step + 4)) {
+    return;
+  }
+
+  uint16_t interval = RetriggerGrid_pad_repeat_interval(adc);
+  if (!pad_repeat_waiting_initial &&
+      pad_repeat_interval_ticks != interval) {
+    pad_repeat_next_tick =
+        RetriggerGrid_next_interval_boundary(bpm_timer_counter, interval);
+  }
+  pad_repeat_interval_ticks = interval;
+
+  char *grid_labels[] = {"1/8", "1/16", "1/32", "1/64"};
+  uint8_t grid_index = interval == RETRIGGER_GRID_TICKS_PER_16TH * 2
+                           ? 0
+                           : interval == RETRIGGER_GRID_TICKS_PER_16TH
+                                 ? 1
+                                 : interval == RETRIGGER_GRID_TICKS_PER_16TH / 2
+                                       ? 2
+                                       : 3;
+  DebounceDigits_setText(debouncer_digits, grid_labels[grid_index], 250);
+}
+
 void go_retrigger_3key(uint8_t key1, uint8_t key2, uint8_t key3) {
   RetriggerGrid_cancel();
   retrig_grid_phase_active = false;
@@ -218,6 +262,11 @@ void button_key_off_held(uint8_t key) {}
 
 // triggers on ANY key off, used for 1-16 off's
 void button_key_off_any(uint8_t key) {
+  if (pad_repeat_active && key == pad_repeat_key) {
+    pad_repeat_restore_controls();
+    pad_repeat_active = false;
+    pad_repeat_waiting_initial = false;
+  }
   if (key_total_pressed < 3) {
     key3_activated = false;
   }
@@ -300,6 +349,9 @@ void button_key_on_single(uint8_t key) {
     if (mode_buttons16 == MODE_JUMP) {
       // 1-16 (jump mode), aligned to the next eighth-note grid boundary.
       PadGrid_request(key - 4);
+      if (key_total_pressed == 1) {
+        start_pad_repeat(key);
+      }
       dub_step_break = 0;
       dub_step_divider = 0;
       dub_step_beat = beat_current;

@@ -38,6 +38,7 @@ volatile uint8_t sel_bank_cur = 0;
 volatile uint8_t sel_bank_next = 0;
 uint8_t sel_bank_select = 0;
 bool fil_current_change = false;
+volatile bool tunnel_sample_change = false;
 
 uint8_t banks_with_samples[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 uint8_t banks_with_samples_num = 0;
@@ -105,6 +106,14 @@ uint8_t retrig_hold_key = 0;
 uint8_t retrig_hold_cycle_beats = 0;
 int64_t retrig_grid_phase_origin = 0;
 int64_t retrig_grid_finish_tick = 0;
+#define PITCH_VAL_MAX 73
+#define PITCH_VAL_MID 48
+bool pad_repeat_active = false;
+bool pad_repeat_waiting_initial = false;
+bool pad_repeat_controls_saved = false;
+uint8_t pad_repeat_key = 0;
+uint16_t pad_repeat_interval_ticks = 96;
+int64_t pad_repeat_next_tick = 0;
 volatile float retrig_vol = 1.0;
 float retrig_vol_step = 0;
 volatile uint8_t retrig_pitch = 48;
@@ -329,6 +338,9 @@ int32_t lfo_tremelo_step = Q16_16_2PI / (96);
 
 uint16_t global_filter_index = resonantfilter_fc_max;
 uint8_t global_filter_lphp = 0;
+uint16_t pad_repeat_filter_original = resonantfilter_fc_max;
+uint8_t pad_repeat_filter_type_original = 0;
+uint8_t pad_repeat_pitch_original = PITCH_VAL_MID;
 
 #ifndef DJ_FILTER
 #define DJ_FILTER 0
@@ -348,6 +360,72 @@ static inline void set_global_lpf_cutoff(uint32_t value, uint32_t value_max) {
     ResonantFilter_setFilterType(resFilter[channel], global_filter_lphp);
     ResonantFilter_setFc(resFilter[channel], global_filter_index);
   }
+}
+
+static inline void set_filter_from_y_adc(uint16_t adc) {
+#if DJ_FILTER
+  for (uint8_t channel = 0; channel < 2; channel++) {
+    const uint16_t filter_zero_spacing = 500;
+    if (adc < 2048 - filter_zero_spacing) {
+      global_filter_index =
+          adc * resonantfilter_fc_max / (2048 - filter_zero_spacing);
+      global_filter_lphp = 0;
+    } else if (adc > 2048 + filter_zero_spacing) {
+      global_filter_index = (adc - (2048 + filter_zero_spacing)) *
+                            resonantfilter_fc_max /
+                            (2048 - filter_zero_spacing);
+      global_filter_lphp = 1;
+    } else {
+      global_filter_index = resonantfilter_fc_max;
+      global_filter_lphp = 0;
+    }
+    ResonantFilter_setFilterType(resFilter[channel], global_filter_lphp);
+    ResonantFilter_setFc(resFilter[channel], global_filter_index);
+  }
+#else
+  set_global_lpf_cutoff(adc, 4095);
+#endif
+}
+
+static inline void set_pitch_from_y_adc(uint16_t adc) {
+  if (adc < 2048 - 200) {
+    sf->pitch_val_index = adc * PITCH_VAL_MID / (2048 - 200);
+  } else if (adc > 2048 + 200) {
+    adc -= 2048 + 200;
+    sf->pitch_val_index =
+        adc * (PITCH_VAL_MAX - PITCH_VAL_MID) / (2048 - 200) +
+        PITCH_VAL_MID;
+  } else {
+    sf->pitch_val_index = PITCH_VAL_MID;
+  }
+}
+
+static inline void pad_repeat_capture_controls(void) {
+  if (sf == NULL) {
+    return;
+  }
+  pad_repeat_pitch_original = sf->pitch_val_index;
+  pad_repeat_filter_original = global_filter_index;
+  pad_repeat_filter_type_original = global_filter_lphp;
+  pad_repeat_controls_saved = true;
+}
+
+static inline void pad_repeat_restore_controls(void) {
+  if (!pad_repeat_controls_saved) {
+    return;
+  }
+  if (sf != NULL) {
+    sf->pitch_val_index = pad_repeat_pitch_original;
+  }
+  global_filter_index = pad_repeat_filter_original;
+  global_filter_lphp = pad_repeat_filter_type_original;
+  for (uint8_t channel = 0; channel < 2; channel++) {
+    if (resFilter[channel] != NULL) {
+      ResonantFilter_setFilterType(resFilter[channel], global_filter_lphp);
+      ResonantFilter_setFc(resFilter[channel], global_filter_index);
+    }
+  }
+  pad_repeat_controls_saved = false;
 }
 // pitches derived from supercollider
 /*
@@ -371,8 +449,6 @@ const uint8_t probability_max_values_off[16] = {
     // 1 = 1/64
     0, 48, 32, 28, 26, 24, 22, 20, 18, 16, 14, 12, 10, 8, 6, 4,
 };
-#define PITCH_VAL_MAX 73
-#define PITCH_VAL_MID 48
 float pitch_vals[PITCH_VAL_MAX] = {
     0.25,
     0.25732555916084,

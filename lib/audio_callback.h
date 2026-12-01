@@ -73,6 +73,8 @@ void __not_in_flash_func(update_filter_from_envelope)(int32_t val) {
 
 #define INTERPOLATE_VALUE 512
 #include "audio_resample.h"
+#include "audio_output.h"
+#include "tunnel_crossfade.h"
 int16_t newArray[SAMPLES_PER_BUFFER];
 // Core 1's stack is reserved for control flow and short-lived source buffers.
 // This always-present 3.5 KiB render workspace is static so normal stereo
@@ -155,6 +157,8 @@ static void __not_in_flash_func(zeptocore_render_audio)() {
   bool do_crossfade = false;
   bool do_fade_out = false;
   bool do_fade_in = false;
+  bool tunnel_fade_out = false;
+  bool tunnel_fade_in = false;
   bool clock_restart_block = false;
   clock_t startTime = time_us_64();
   audio_buffer_t *buffer = take_audio_buffer(ap, false);
@@ -181,8 +185,8 @@ static void __not_in_flash_func(zeptocore_render_audio)() {
   }
   buffer->sample_count = buffer->max_sample_count;
   for (uint16_t i = 0; i < buffer->max_sample_count; i++) {
-    samples16[i * 2 + 0] = (int16_t)(samples[i * 2 + 0] >> 16);
-    samples16[i * 2 + 1] = (int16_t)(samples[i * 2 + 1] >> 16);
+    samples16[i * 2 + 0] = audio_q16_16_to_pcm16(samples[i * 2 + 0]);
+    samples16[i * 2 + 1] = audio_q16_16_to_pcm16(samples[i * 2 + 1]);
   }
   ZD_CALL(zd_audio_output(buffer->sample_count, 0));
   audio_submit_buffer(buffer, false);
@@ -273,8 +277,8 @@ static void __not_in_flash_func(zeptocore_render_audio)() {
       }
 
     for (uint16_t i = 0; i < buffer->max_sample_count; i++) {
-      samples16[i * 2 + 0] = (int16_t)(samples[i * 2 + 0] >> 16);
-      samples16[i * 2 + 1] = (int16_t)(samples[i * 2 + 1] >> 16);
+      samples16[i * 2 + 0] = audio_q16_16_to_pcm16(samples[i * 2 + 0]);
+      samples16[i * 2 + 1] = audio_q16_16_to_pcm16(samples[i * 2 + 1]);
     }
     // A silent source may still have delay/reverb tails. Finish their fade
     // before handing the buffer to the foreground metadata loader as well.
@@ -360,6 +364,7 @@ static void __not_in_flash_func(zeptocore_render_audio)() {
     // printf(" -> %d\n", beat_current);
     do_open_file = true;
     do_fade_in = true;
+    tunnel_fade_in = tunnel_sample_change;
     do_open_file_ready = false;
     // printf("[audio_callback] do_fade_in from do_open_file_ready\n");
   }
@@ -379,6 +384,7 @@ static void __not_in_flash_func(zeptocore_render_audio)() {
         sel_sample_cur != audio_next_sample) {
       do_open_file_ready = true;
       do_fade_out = true;
+      tunnel_fade_out = tunnel_sample_change;
       fil_current_change_force = false;
       // printf("[audio_callback] do_fade_out, readying do_open_file_ready\n");
     }
@@ -569,6 +575,9 @@ static void __not_in_flash_func(zeptocore_render_audio)() {
       audio_file_open(fil_current_name);
       t1 = time_us_32();
       sd_card_total_time += (t1 - t0);
+      if (tunnel_fade_in) {
+        tunnel_sample_change = false;
+      }
       do_open_file = false;
       realtime_stretch_reset_from_playback_phase();
     }
@@ -668,8 +677,8 @@ static void __not_in_flash_func(zeptocore_render_audio)() {
         }
         buffer->sample_count = buffer->max_sample_count;
         for (uint16_t i = 0; i < buffer->max_sample_count; i++) {
-          samples16[i * 2 + 0] = (int16_t)(samples[i * 2 + 0] >> 16);
-          samples16[i * 2 + 1] = (int16_t)(samples[i * 2 + 1] >> 16);
+          samples16[i * 2 + 0] = audio_q16_16_to_pcm16(samples[i * 2 + 0]);
+          samples16[i * 2 + 1] = audio_q16_16_to_pcm16(samples[i * 2 + 1]);
         }
         ZD_CALL(zd_audio_output(buffer->sample_count, 0));
         audio_submit_buffer(buffer, false);
@@ -715,7 +724,23 @@ static void __not_in_flash_func(zeptocore_render_audio)() {
       array_resample_linear441(values, samples_to_read, 1);
 
       for (uint16_t i = 0; i < buffer->max_sample_count; i++) {
-        if (do_crossfade && !do_fade_in) {
+        if (tunnel_fade_out) {
+          if (i >= buffer->max_sample_count - TUNNEL_CROSSFADE_FRAMES) {
+            uint16_t frame = i - (buffer->max_sample_count -
+                                  TUNNEL_CROSSFADE_FRAMES);
+            newArray[i] = crossfade3_out(
+                newArray[i],
+                tunnel_crossfade_curve_index(frame, CROSSFADE3_LIMIT),
+                CROSSFADE3_COS);
+          }
+        } else if (tunnel_fade_in) {
+          if (i < TUNNEL_CROSSFADE_FRAMES) {
+            newArray[i] = crossfade3_in(
+                newArray[i],
+                tunnel_crossfade_curve_index(i, CROSSFADE3_LIMIT),
+                CROSSFADE3_COS);
+          }
+        } else if (do_crossfade && !do_fade_in) {
           if (head == 0) {
             newArray[i] = crossfade3_in(newArray[i], i, CROSSFADE3_COS);
           } else {
@@ -759,7 +784,23 @@ static void __not_in_flash_func(zeptocore_render_audio)() {
             samples[i * 2 + channel] = 0;
           }
 
-          if (do_crossfade && !do_fade_in) {
+          if (tunnel_fade_out) {
+            if (i >= buffer->max_sample_count - TUNNEL_CROSSFADE_FRAMES) {
+              uint16_t frame = i - (buffer->max_sample_count -
+                                    TUNNEL_CROSSFADE_FRAMES);
+              newArray[i] = crossfade3_out(
+                  newArray[i],
+                  tunnel_crossfade_curve_index(frame, CROSSFADE3_LIMIT),
+                  CROSSFADE3_COS);
+            }
+          } else if (tunnel_fade_in) {
+            if (i < TUNNEL_CROSSFADE_FRAMES) {
+              newArray[i] = crossfade3_in(
+                  newArray[i],
+                  tunnel_crossfade_curve_index(i, CROSSFADE3_LIMIT),
+                  CROSSFADE3_COS);
+            }
+          } else if (do_crossfade && !do_fade_in) {
             if (head == 0) {
               newArray[i] = crossfade3_in(newArray[i], i, CROSSFADE3_COS);
             } else {
@@ -1185,8 +1226,8 @@ AUDIO_SOURCE_RENDERED:
   AP_START(ap_convert);
   t0 = time_us_32();
   for (uint16_t i = 0; i < buffer->max_sample_count; i++) {
-    samples16[i * 2 + 0] = (int16_t)(samples[i * 2 + 0] >> 16);
-    samples16[i * 2 + 1] = (int16_t)(samples[i * 2 + 1] >> 16);
+    samples16[i * 2 + 0] = audio_q16_16_to_pcm16(samples[i * 2 + 0]);
+    samples16[i * 2 + 1] = audio_q16_16_to_pcm16(samples[i * 2 + 1]);
   }
   ZD_CALL(zd_audio_output(buffer->sample_count, 0));
   if (clock_restart_block) {

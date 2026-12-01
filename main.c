@@ -105,6 +105,9 @@ bool __not_in_flash_func(timer_step)() {
     beat_current = 0;
     do_stop_playback = false;
     playback_stopped = true;
+    pad_repeat_restore_controls();
+    pad_repeat_active = false;
+    pad_repeat_waiting_initial = false;
   }
 
 #ifdef INCLUDE_ECTOCORE
@@ -168,6 +171,23 @@ bool __not_in_flash_func(timer_step)() {
         }
       }
       retrig_filter_original = 0;
+    }
+  }
+
+  if (pad_repeat_active) {
+    bool only_held_pad = mode_buttons16 == MODE_JUMP &&
+                         pad_repeat_key < BUTTONMATRIX_BUTTONS_MAX &&
+                         key_on_buttons[pad_repeat_key] > 0;
+    for (uint8_t key = 4; only_held_pad && key < BUTTONMATRIX_BUTTONS_MAX;
+         key++) {
+      if (key != pad_repeat_key && key_on_buttons[key] > 0) {
+        only_held_pad = false;
+      }
+    }
+    if (!only_held_pad) {
+      pad_repeat_restore_controls();
+      pad_repeat_active = false;
+      pad_repeat_waiting_initial = false;
     }
   }
 
@@ -310,7 +330,8 @@ bool __not_in_flash_func(timer_step)() {
           // deactivate tunneling
           tunneling_is_on = 0;
           sel_sample_next = tunneling_original_sample;
-          fil_current_change = true;
+          tunnel_sample_change = sel_sample_next != sel_sample_cur;
+          fil_current_change = tunnel_sample_change;
         }
       } else {
         if (random_integer_in_range(1, 1000) < probability_of_random_tunnel) {
@@ -319,7 +340,8 @@ bool __not_in_flash_func(timer_step)() {
           tunneling_original_sample = sel_sample_cur;
           sel_sample_next =
               random_integer_in_range(0, 15) % banks[sel_bank_cur]->num_samples;
-          fil_current_change = true;
+          tunnel_sample_change = sel_sample_next != sel_sample_cur;
+          fil_current_change = tunnel_sample_change;
         }
       }
     }
@@ -514,6 +536,19 @@ bool __not_in_flash_func(timer_step)() {
   uint8_t grid_beat;
   if (PadGrid_take(bpm_timer_counter, &grid_beat)) {
     key_do_physical_jump(grid_beat);
+    pad_grid_triggered = true;
+    if (pad_repeat_active && pad_repeat_waiting_initial &&
+        grid_beat == pad_repeat_key - 4) {
+      pad_repeat_waiting_initial = false;
+      pad_repeat_next_tick = RetriggerGrid_next_interval_boundary(
+          bpm_timer_counter, pad_repeat_interval_ticks);
+    }
+  }
+  if (pad_repeat_active && !pad_repeat_waiting_initial &&
+      bpm_timer_counter >= pad_repeat_next_tick) {
+    key_do_physical_jump(pad_repeat_key - 4);
+    pad_repeat_next_tick = RetriggerGrid_next_interval_boundary(
+        bpm_timer_counter, pad_repeat_interval_ticks);
     pad_grid_triggered = true;
   }
 #endif
